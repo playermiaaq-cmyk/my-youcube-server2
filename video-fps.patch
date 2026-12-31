@@ -1,0 +1,181 @@
+diff --git a/src/youcube/yc_download.py b/src/youcube/yc_download.py
+index a2e0206..8d4f5a5 100644
+--- a/src/youcube/yc_download.py
++++ b/src/youcube/yc_download.py
+@@ -9,7 +9,8 @@ Download Functionality of YC
+ from asyncio import run_coroutine_threadsafe
+ from os import getenv, listdir
+ from os.path import abspath, dirname, join
+-from tempfile import TemporaryDirectory
++from re import findall
++from tempfile import NamedTemporaryFile, TemporaryDirectory
+ 
+ # Local modules
+ from yc_colours import RESET, Foreground
+@@ -48,6 +49,34 @@ DATA_FOLDER = join(dirname(abspath(__file__)), "data")
+ FFMPEG_PATH = getenv("FFMPEG_PATH", "ffmpeg")
+ SANJUUNI_PATH = getenv("SANJUUNI_PATH", "sanjuuni")
+ DISABLE_OPENCL = bool(getenv("DISABLE_OPENCL"))
++# The client cannot drop frames: if it gets fewer than the video has, audio runs ahead
++VIDEO_FPS = int(getenv("VIDEO_FPS", "20"))
++
++
++def create_cookie_file():
++    """
++    Writes YOUTUBE_COOKIES (content of a cookies.txt) to a file for yt-dlp.
++    Variable editors may turn tabs and newlines into spaces, so the lines are rebuilt.
++    """
++    cookies = findall(
++        r"((?:#HttpOnly_)?[\w.-]*(?:youtube|google)\.com)\s+(TRUE|FALSE)\s+(/\S*)"
++        r"\s+(TRUE|FALSE)\s+(\d+)\s+(\S+)[ \t]+(\S*)",
++        getenv("YOUTUBE_COOKIES", ""),
++    )
++    if not cookies:
++        if getenv("YOUTUBE_COOKIES"):
++            logger.warning("YOUTUBE_COOKIES has no cookies.txt lines, ignoring it")
++        return None
++
++    with NamedTemporaryFile("w", suffix=".txt", delete=False) as file:
++        file.write("# Netscape HTTP Cookie File\n")
++        file.writelines("\t".join(cookie) + "\n" for cookie in cookies)
++
++    logger.info("Using %s YouTube cookies", len(cookies))
++    return file.name
++
++
++COOKIE_FILE = create_cookie_file()
+ 
+ 
+ def download_video(
+@@ -74,13 +103,41 @@ def download_video(
+             resp.send(dumps({"action": "status", "message": line})), loop
+         )
+ 
++    source = join(temp_dir, listdir(temp_dir)[0])
++    resampled = join(temp_dir, "resampled.mkv")
++
++    returncode = run_with_live_output(
++        [
++            FFMPEG_PATH,
++            "-i",
++            source,
++            "-an",
++            "-vf",
++            f"fps={VIDEO_FPS}",
++            "-c:v",
++            "mpeg4",
++            "-q:v",
++            "2",
++            resampled,
++        ],
++        lambda line: logger.debug("[FFmpeg] %s", line),
++    )
++
++    if returncode != 0:
++        logger.warning("FFmpeg exited with %s", returncode)
++        run_coroutine_threadsafe(
++            resp.send(dumps({"action": "error", "message": "Faild to convert video!"})),
++            loop,
++        )
++        return
++
+     returncode = run_with_live_output(
+         [
+             SANJUUNI_PATH,
+             "--width=" + str(width),
+             "--height=" + str(height),
+             "-i",
+-            join(temp_dir, listdir(temp_dir)[0]),
++            resampled,
+             "--raw",
+             "-o",
+             join(DATA_FOLDER, get_video_name(media_id, width, height)),
+@@ -187,6 +244,7 @@ def download(
+             "extract_flat": "in_playlist",
+             "progress_hooks": [my_hook],
+             "logger": YTDLPLogger(),
++            "cookiefile": COOKIE_FILE,
+         }
+ 
+         yt_dl = YoutubeDL(yt_dl_options)
+diff --git a/src/youcube/youcube.py b/src/youcube/youcube.py
+index 047d430..355c1c3 100644
+--- a/src/youcube/youcube.py
++++ b/src/youcube/youcube.py
+@@ -7,6 +7,7 @@ YouCube Server
+ 
+ # built-in modules
+ from asyncio import get_event_loop
++from functools import partial
+ from base64 import b64encode
+ from datetime import datetime
+ from multiprocessing import Manager
+@@ -37,6 +38,8 @@ from sanic.compat import open_async
+ from sanic.exceptions import SanicException
+ from sanic.handlers import ErrorHandler
+ from sanic.response import raw, text
++from sanic.server.protocols import websocket_protocol
++from websockets.extensions.permessage_deflate import ServerPerMessageDeflateFactory
+ from spotipy import MemoryCacheHandler, SpotifyClientCredentials
+ from spotipy.client import Spotify
+ 
+@@ -64,7 +67,10 @@ and that would also slow everything down! [CHUNK_SIZE * 1]
+ CHUNKS_AT_ONCE = CHUNK_SIZE * 256
+ 
+ 
+-FRAMES_AT_ONCE = 10
++# More frames per request means fewer round trips
++FRAMES_AT_ONCE = 20
++# CC:Tweaked rejects websocket messages over 128 KiB
++MAX_VID_MESSAGE = 120_000
+ 
+ # pylint settings
+ # pylint: disable=pointless-string-statement
+@@ -137,8 +143,13 @@ async def get_vid(vid_file: str, tracker: int) -> List[str]:
+     async with await open_async(file=vid_file, mode="r", encoding="utf-8") as file:
+         await file.seek(tracker)
+         lines = []
++        size = 0
+         for _unused in range(FRAMES_AT_ONCE):
+-            lines.append((await file.readline())[:-1])  # remove \n
++            line = (await file.readline())[:-1]  # remove \n
++            size += len(line) + 3  # quotes and comma in JSON
++            if lines and size > MAX_VID_MESSAGE:
++                break
++            lines.append(line)
+ 
+     return lines
+ 
+@@ -310,6 +321,13 @@ class CustomErrorHandler(ErrorHandler):
+         return super().default(request, exception)
+ 
+ 
++# Sanic offers no option for WebSocket compression. CC:Tweaked supports permessage-deflate,
++# which at least halves the video data sent to the game server.
++websocket_protocol.ServerProtocol = partial(
++    websocket_protocol.ServerProtocol,
++    extensions=[ServerPerMessageDeflateFactory()],
++)
++
+ app = Sanic("youcube")
+ app.error_handler = CustomErrorHandler()
+ # FIXME: The Client is not Responsing to Websocket pings
+@@ -433,6 +451,18 @@ async def stream_32vid(request: Request, id: str, width: int, height: int):
+ # pylint: enable=redefined-outer-name
+ 
+ 
++CLIENT_FILES = ("update.lua", "youcube.lua", "youcubeapi.lua", "LICENSE.txt")
++
++
++@app.route("/client/<name:str>")
++async def client_file(_request: Request, name: str):
++    """Serves the patched client"""
++    if name not in CLIENT_FILES:
++        return text("Not found", status=404)
++    async with await open_async(file=join("client", name), mode="rb") as file:
++        return raw(await file.read(), content_type="text/plain; charset=utf-8")
++
++
+ @app.websocket("/")
+ # pylint: disable-next=invalid-name
+ async def wshandler(request: Request, ws: Websocket):
