@@ -33,7 +33,7 @@ IDLE_TIMEOUT = 60
 MAX_SECONDS = int(getenv("LIVE_MAX_SECONDS", str(3 * 3600)))
 MAX_SESSIONS = int(getenv("LIVE_MAX_SESSIONS", "3"))
 
-# Official broadcaster sources only. Both are limited to viewers in Russia.
+# Official broadcaster sources only. Friday is limited to viewers in Russia.
 CHANNELS = {
     "1tv": "https://stream.1tv.ru/api/playlist/1tvch-v1_as_array.json",
     "friday": "https://rutube.ru/play/embed/9f87a9a0cecbe773be6fddcbd93585ac",
@@ -67,17 +67,22 @@ def find_channel(query: str):
     return name, channels[name]
 
 
+def fetch_json(url: str) -> dict:
+    """GET a JSON document"""
+    with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=15) as response:
+        return loads(response.read())
+
+
 def resolve(url: str):
     """Returns (stream url, http headers) for ffmpeg"""
     if url is None:
         raise LiveError("No source for this channel. Add it to TV_CHANNELS on the server.")
 
     if url.startswith("https://stream.1tv.ru/api/"):
-        with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=15) as response:
-            streams = loads(response.read())["hls"]
-        if "internet-not-allowed" in streams[0]:
-            raise LiveError("This channel is only available from Russia, not from this server.")
-        return streams[0], {}
+        # the same two requests the official player makes: the playlist and a session for it
+        stream = fetch_json(url)["hls"][0]
+        session = fetch_json("https://stream.1tv.ru/get_hls_session")["s"]
+        return f"{stream}&s={session}", {}
 
     if url.split("?")[0].endswith(".m3u8"):
         return url, {}
