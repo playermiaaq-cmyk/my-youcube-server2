@@ -123,7 +123,7 @@ class Session:
         command += ["-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "dfpwm"]
         command += ["-flush_packets", "1", self.audio]
         if self.video:
-            with open(self.video, "w", encoding="utf-8") as file:
+            with open(self.video, "w", encoding="utf-8", newline="\n") as file:
                 file.write(f"32Vid 1.1\n{LIVE_FPS}\n")
             command += ["-map", "0:v:0", "-vf", f"fps={LIVE_FPS},scale={width}:{height}"]
             command += ["-c:v", "mpeg4", "-q:v", "2"]
@@ -148,7 +148,7 @@ class Session:
         if result.returncode == 0:
             with open(target, "r", encoding="utf-8") as file:
                 frames = [line for line in file if line.startswith("!CP")]
-            with open(self.video, "a", encoding="utf-8") as file:
+            with open(self.video, "a", encoding="utf-8", newline="\n") as file:
                 file.writelines(frames)
             self.frames_ready += len(frames)
             remove(target)
