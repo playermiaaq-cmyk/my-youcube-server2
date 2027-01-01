@@ -176,7 +176,7 @@ index a2e0206..f0f9617 100644
          create_data_folder_if_not_present()
  
 diff --git a/src/youcube/youcube.py b/src/youcube/youcube.py
-index 047d430..69a2782 100644
+index 047d430..46737ff 100644
 --- a/src/youcube/youcube.py
 +++ b/src/youcube/youcube.py
 @@ -7,6 +7,7 @@ YouCube Server
@@ -187,10 +187,12 @@ index 047d430..69a2782 100644
  from base64 import b64encode
  from datetime import datetime
  from multiprocessing import Manager
-@@ -37,11 +38,14 @@ from sanic.compat import open_async
+@@ -36,12 +37,15 @@ from sanic import Request, Sanic, Websocket
+ from sanic.compat import open_async
  from sanic.exceptions import SanicException
  from sanic.handlers import ErrorHandler
- from sanic.response import raw, text
+-from sanic.response import raw, text
++from sanic.response import html, raw, text
 +from sanic.server.protocols import websocket_protocol
 +from websockets.extensions.permessage_deflate import ServerPerMessageDeflateFactory
  from spotipy import MemoryCacheHandler, SpotifyClientCredentials
@@ -248,7 +250,20 @@ index 047d430..69a2782 100644
              return {"action": "vid", "lines": await get_vid(file, tracker)}
  
          return {"action": "error", "message": "You dare not use special Characters"}
-@@ -310,6 +327,13 @@ class CustomErrorHandler(ErrorHandler):
+@@ -300,16 +317,20 @@ class CustomErrorHandler(ErrorHandler):
+         """handles errors that have no error handlers assigned"""
+ 
+         if isinstance(exception, SanicException) and exception.status_code == 426:
+-            # TODO: Respond with nice html that tells the user how to install YC
+-            return text(
+-                "You cannot access a YouCube server directly. "
+-                "You need the YouCube client. "
+-                "See https://youcube.madefor.cc/guides/client/installation/"
+-            )
++            # A browser gets the page with the channels' own players
++            with open("tv.html", "r", encoding="utf-8") as file:
++                return html(file.read())
+ 
          return super().default(request, exception)
  
  
@@ -262,7 +277,7 @@ index 047d430..69a2782 100644
  app = Sanic("youcube")
  app.error_handler = CustomErrorHandler()
  # FIXME: The Client is not Responsing to Websocket pings
-@@ -433,6 +457,23 @@ async def stream_32vid(request: Request, id: str, width: int, height: int):
+@@ -433,6 +454,23 @@ async def stream_32vid(request: Request, id: str, width: int, height: int):
  # pylint: enable=redefined-outer-name
  
  
