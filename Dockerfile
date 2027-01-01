@@ -15,7 +15,8 @@ RUN pip install --no-cache-dir "yt-dlp[default]==2026.12.12" "sanic~=25.3.0" "sp
 
 WORKDIR /opt/server
 COPY video-fps.patch /tmp/
-COPY client ./client
+COPY update.lua youcube.lua youcubeapi.lua LICENSE.txt ./client/
+COPY yc_live.py tv.html ./
 ADD https://github.com/CC-YouCube/server/archive/0bfbd3f4dc5398b39b306711f9c40692ede227f5.tar.gz /tmp/server.tar.gz
 RUN tar -xzf /tmp/server.tar.gz -C /tmp \
     && patch -d /tmp/server-* -p1 < /tmp/video-fps.patch \

@@ -1,18 +1,22 @@
 diff --git a/src/youcube/yc_download.py b/src/youcube/yc_download.py
-index a2e0206..8d4f5a5 100644
+index a2e0206..f0f9617 100644
 --- a/src/youcube/yc_download.py
 +++ b/src/youcube/yc_download.py
-@@ -9,7 +9,8 @@ Download Functionality of YC
+@@ -9,9 +9,12 @@ Download Functionality of YC
  from asyncio import run_coroutine_threadsafe
  from os import getenv, listdir
  from os.path import abspath, dirname, join
 -from tempfile import TemporaryDirectory
++from re import sub
 +from re import findall
 +from tempfile import NamedTemporaryFile, TemporaryDirectory
  
  # Local modules
++import yc_live
  from yc_colours import RESET, Foreground
-@@ -48,6 +49,34 @@ DATA_FOLDER = join(dirname(abspath(__file__)), "data")
+ from yc_logging import NO_COLOR, YTDLPLogger, logger
+ from yc_magic import run_with_live_output
+@@ -48,6 +51,34 @@ DATA_FOLDER = join(dirname(abspath(__file__)), "data")
  FFMPEG_PATH = getenv("FFMPEG_PATH", "ffmpeg")
  SANJUUNI_PATH = getenv("SANJUUNI_PATH", "sanjuuni")
  DISABLE_OPENCL = bool(getenv("DISABLE_OPENCL"))
@@ -47,7 +51,7 @@ index a2e0206..8d4f5a5 100644
  
  
  def download_video(
-@@ -74,13 +103,41 @@ def download_video(
+@@ -74,13 +105,41 @@ def download_video(
              resp.send(dumps({"action": "status", "message": line})), loop
          )
  
@@ -90,7 +94,41 @@ index a2e0206..8d4f5a5 100644
              "--raw",
              "-o",
              join(DATA_FOLDER, get_video_name(media_id, width, height)),
-@@ -187,6 +244,7 @@ def download(
+@@ -141,7 +200,32 @@ def download_audio(temp_dir: str, media_id: str, resp: Websocket, loop):
+         )
+ 
+ 
+-def download(
++def live_media(title, url, resp: Websocket, loop, width, height):
++    """Starts a live stream, the result looks like any other media to the client"""
++    run_coroutine_threadsafe(
++        resp.send(dumps({"action": "status", "message": "Connecting to live TV ..."})),
++        loop,
++    )
++    session = yc_live.start(url, width, height, DATA_FOLDER)
++    return {"action": "media", "id": session.media_id, "title": title}, []
++
++
++def download(*args) -> (dict[str, any], list):
++    """
++    The caller's thread never answers if an exception escapes, so errors are returned
++    """
++    try:
++        return download_media(*args)
++    except yc_live.LiveError as error:
++        return {"action": "error", "message": str(error)}, []
++    # pylint: disable-next=broad-exception-caught
++    except Exception as error:
++        logger.warning("Request failed: %s", error)
++        message = remove_ansi_escape_codes(str(error))[:300]
++        return {"action": "error", "message": message}, []
++
++
++def download_media(
+     url: str,
+     resp: Websocket,
+     loop,
+@@ -187,6 +271,7 @@ def download(
              "extract_flat": "in_playlist",
              "progress_hooks": [my_hook],
              "logger": YTDLPLogger(),
@@ -98,8 +136,47 @@ index a2e0206..8d4f5a5 100644
          }
  
          yt_dl = YoutubeDL(yt_dl_options)
+@@ -202,6 +287,12 @@ def download(
+ 
+         playlist_videos = []
+ 
++        channel = yc_live.find_channel(url)
++        if channel:
++            return live_media(channel[0], channel[1], resp, loop, width, height)
++        if url.split("?")[0].endswith(".m3u8"):
++            return live_media("Live stream", url, resp, loop, width, height)
++
+         if spotify_url_processor:
+             # Spotify FIXME: The first media key is sometimes duplicated
+             processed_url = spotify_url_processor.auto(url)
+@@ -216,7 +307,8 @@ def download(
+         data = yt_dl.extract_info(url, download=False)
+ 
+         if data.get("extractor") == "generic":
+-            data["id"] = "g" + data.get("webpage_url_domain") + data.get("id")
++            media_name = "g" + data.get("webpage_url_domain") + data.get("id")
++            data["id"] = sub(r"[^a-zA-Z0-9]", "_", media_name)
+ 
+         """
+         If the data is a playlist, we need to get the first video and return it,
+@@ -243,7 +335,14 @@ def download(
+         media_id = data.get("id")
+ 
+         if data.get("is_live"):
+-            return {"action": "error", "message": "Livestreams are not supported"}
++            return live_media(
++                data.get("title"),
++                data.get("webpage_url"),
++                resp,
++                loop,
++                width,
++                height,
++            )
+ 
+         create_data_folder_if_not_present()
+ 
 diff --git a/src/youcube/youcube.py b/src/youcube/youcube.py
-index 047d430..355c1c3 100644
+index 047d430..46737ff 100644
 --- a/src/youcube/youcube.py
 +++ b/src/youcube/youcube.py
 @@ -7,6 +7,7 @@ YouCube Server
@@ -110,16 +187,24 @@ index 047d430..355c1c3 100644
  from base64 import b64encode
  from datetime import datetime
  from multiprocessing import Manager
-@@ -37,6 +38,8 @@ from sanic.compat import open_async
+@@ -36,12 +37,15 @@ from sanic import Request, Sanic, Websocket
+ from sanic.compat import open_async
  from sanic.exceptions import SanicException
  from sanic.handlers import ErrorHandler
- from sanic.response import raw, text
+-from sanic.response import raw, text
++from sanic.response import html, raw, text
 +from sanic.server.protocols import websocket_protocol
 +from websockets.extensions.permessage_deflate import ServerPerMessageDeflateFactory
  from spotipy import MemoryCacheHandler, SpotifyClientCredentials
  from spotipy.client import Spotify
  
-@@ -64,7 +67,10 @@ and that would also slow everything down! [CHUNK_SIZE * 1]
+ # local modules
+ from yc_colours import RESET, Foreground
++import yc_live
+ from yc_download import DATA_FOLDER, FFMPEG_PATH, SANJUUNI_PATH, download
+ from yc_logging import NO_COLOR, setup_logging
+ from yc_magic import run_function_in_thread_from_async_function
+@@ -64,7 +68,10 @@ and that would also slow everything down! [CHUNK_SIZE * 1]
  CHUNKS_AT_ONCE = CHUNK_SIZE * 256
  
  
@@ -131,14 +216,17 @@ index 047d430..355c1c3 100644
  
  # pylint settings
  # pylint: disable=pointless-string-statement
-@@ -137,8 +143,13 @@ async def get_vid(vid_file: str, tracker: int) -> List[str]:
+@@ -137,8 +144,16 @@ async def get_vid(vid_file: str, tracker: int) -> List[str]:
      async with await open_async(file=vid_file, mode="r", encoding="utf-8") as file:
          await file.seek(tracker)
          lines = []
 +        size = 0
          for _unused in range(FRAMES_AT_ONCE):
 -            lines.append((await file.readline())[:-1])  # remove \n
-+            line = (await file.readline())[:-1]  # remove \n
++            line = await file.readline()
++            if lines and not line.endswith("\n"):
++                break
++            line = line[:-1]  # remove \n
 +            size += len(line) + 3  # quotes and comma in JSON
 +            if lines and size > MAX_VID_MESSAGE:
 +                break
@@ -146,7 +234,36 @@ index 047d430..355c1c3 100644
  
      return lines
  
-@@ -310,6 +321,13 @@ class CustomErrorHandler(ErrorHandler):
+@@ -240,6 +255,7 @@ class Actions:
+             file = join(DATA_FOLDER, file_name)
+ 
+             request.app.shared_ctx.data[file_name] = datetime.now()
++            await yc_live.wait_for_audio(media_id, (chunkindex + 1) * CHUNKS_AT_ONCE)
+             chunk = await getchunk(file, chunkindex)
+ 
+             return {"action": "chunk", "chunk": b64encode(chunk).decode("ascii")}
+@@ -277,6 +293,7 @@ class Actions:
+ 
+             request.app.shared_ctx.data[file_name] = datetime.now()
+ 
++            await yc_live.wait_for_video(media_id, tracker)
+             return {"action": "vid", "lines": await get_vid(file, tracker)}
+ 
+         return {"action": "error", "message": "You dare not use special Characters"}
+@@ -300,16 +317,20 @@ class CustomErrorHandler(ErrorHandler):
+         """handles errors that have no error handlers assigned"""
+ 
+         if isinstance(exception, SanicException) and exception.status_code == 426:
+-            # TODO: Respond with nice html that tells the user how to install YC
+-            return text(
+-                "You cannot access a YouCube server directly. "
+-                "You need the YouCube client. "
+-                "See https://youcube.madefor.cc/guides/client/installation/"
+-            )
++            # A browser gets the page with the channels' own players
++            with open("tv.html", "r", encoding="utf-8") as file:
++                return html(file.read())
+ 
          return super().default(request, exception)
  
  
@@ -160,7 +277,7 @@ index 047d430..355c1c3 100644
  app = Sanic("youcube")
  app.error_handler = CustomErrorHandler()
  # FIXME: The Client is not Responsing to Websocket pings
-@@ -433,6 +451,18 @@ async def stream_32vid(request: Request, id: str, width: int, height: int):
+@@ -433,6 +454,23 @@ async def stream_32vid(request: Request, id: str, width: int, height: int):
  # pylint: enable=redefined-outer-name
  
  
@@ -168,12 +285,17 @@ index 047d430..355c1c3 100644
 +
 +
 +@app.route("/client/<name:str>")
-+async def client_file(_request: Request, name: str):
++async def client_file(request: Request, name: str):
 +    """Serves the patched client"""
 +    if name not in CLIENT_FILES:
 +        return text("Not found", status=404)
 +    async with await open_async(file=join("client", name), mode="rb") as file:
-+        return raw(await file.read(), content_type="text/plain; charset=utf-8")
++        code = await file.read()
++    scheme = request.headers.get("x-forwarded-proto", request.scheme).split(",")[0]
++    secure = "s" if scheme == "https" else ""
++    code = code.replace(b"__HTTP_URL__", f"http{secure}://{request.host}".encode())
++    code = code.replace(b"__WS_URL__", f"ws{secure}://{request.host}".encode())
++    return raw(code, content_type="text/plain; charset=utf-8")
 +
 +
  @app.websocket("/")

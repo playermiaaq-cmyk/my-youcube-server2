@@ -392,7 +392,7 @@ local function play(url)
         else
             new_line()
         end
-    until data.action == "media"
+    until data.action == "media" or data.action == "error"
 
     if data.action == "error" then
         error(data.message)
@@ -509,7 +509,7 @@ local function play(url)
             if key == skip_key then
                 back_buffer[#back_buffer + 1] = url --finished playing, push the value to the back buffer
                 if #back_buffer > max_back then
-                    back_buffer[1] = nil --remove it from the front of the buffer
+                    table.remove(back_buffer, 1) --remove it from the front of the buffer
                 end
                 if not args.no_video then
                     libs.youcubeapi.reset_term()
@@ -539,7 +539,7 @@ local function shuffle_playlist(playlist)
     local shuffled = {}
     for i = 1, #queue do
         local pos = math.random(1, #shuffled + 1)
-        shuffled[pos] = queue[i]
+        table.insert(shuffled, pos, queue[i])
     end
     return shuffled
 end
