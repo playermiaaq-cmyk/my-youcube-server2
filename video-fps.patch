@@ -1,5 +1,5 @@
 diff --git a/src/youcube/yc_download.py b/src/youcube/yc_download.py
-index a2e0206..f0f9617 100644
+index a2e0206..1eaae40 100644
 --- a/src/youcube/yc_download.py
 +++ b/src/youcube/yc_download.py
 @@ -9,9 +9,12 @@ Download Functionality of YC
@@ -94,7 +94,23 @@ index a2e0206..f0f9617 100644
              "--raw",
              "-o",
              join(DATA_FOLDER, get_video_name(media_id, width, height)),
-@@ -141,7 +200,32 @@ def download_audio(temp_dir: str, media_id: str, resp: Websocket, loop):
+@@ -95,6 +154,15 @@ def download_video(
+             resp.send(dumps({"action": "error", "message": "Faild to convert video!"})),
+             loop,
+         )
++        return
++
++    # The client counts bytes: Windows line endings would shift every next request
++    video_file = join(DATA_FOLDER, get_video_name(media_id, width, height))
++    with open(video_file, "rb") as file:
++        content = file.read()
++    if b"\r\n" in content:
++        with open(video_file, "wb") as file:
++            file.write(content.replace(b"\r\n", b"\n"))
+ 
+ 
+ def download_audio(temp_dir: str, media_id: str, resp: Websocket, loop):
+@@ -141,7 +209,32 @@ def download_audio(temp_dir: str, media_id: str, resp: Websocket, loop):
          )
  
  
@@ -128,7 +144,7 @@ index a2e0206..f0f9617 100644
      url: str,
      resp: Websocket,
      loop,
-@@ -187,6 +271,7 @@ def download(
+@@ -187,6 +280,7 @@ def download(
              "extract_flat": "in_playlist",
              "progress_hooks": [my_hook],
              "logger": YTDLPLogger(),
@@ -136,7 +152,7 @@ index a2e0206..f0f9617 100644
          }
  
          yt_dl = YoutubeDL(yt_dl_options)
-@@ -202,6 +287,12 @@ def download(
+@@ -202,6 +296,12 @@ def download(
  
          playlist_videos = []
  
@@ -149,7 +165,7 @@ index a2e0206..f0f9617 100644
          if spotify_url_processor:
              # Spotify FIXME: The first media key is sometimes duplicated
              processed_url = spotify_url_processor.auto(url)
-@@ -216,7 +307,8 @@ def download(
+@@ -216,7 +316,8 @@ def download(
          data = yt_dl.extract_info(url, download=False)
  
          if data.get("extractor") == "generic":
@@ -159,7 +175,7 @@ index a2e0206..f0f9617 100644
  
          """
          If the data is a playlist, we need to get the first video and return it,
-@@ -243,7 +335,14 @@ def download(
+@@ -243,7 +344,14 @@ def download(
          media_id = data.get("id")
  
          if data.get("is_live"):
@@ -176,7 +192,7 @@ index a2e0206..f0f9617 100644
          create_data_folder_if_not_present()
  
 diff --git a/src/youcube/youcube.py b/src/youcube/youcube.py
-index 047d430..46737ff 100644
+index 047d430..454b869 100644
 --- a/src/youcube/youcube.py
 +++ b/src/youcube/youcube.py
 @@ -7,6 +7,7 @@ YouCube Server
@@ -292,7 +308,7 @@ index 047d430..46737ff 100644
 +    async with await open_async(file=join("client", name), mode="rb") as file:
 +        code = await file.read()
 +    scheme = request.headers.get("x-forwarded-proto", request.scheme).split(",")[0]
-+    secure = "s" if scheme == "https" else ""
++    secure = "s" if scheme == "https" or request.host.endswith(".lhr.life") else ""
 +    code = code.replace(b"__HTTP_URL__", f"http{secure}://{request.host}".encode())
 +    code = code.replace(b"__WS_URL__", f"ws{secure}://{request.host}".encode())
 +    return raw(code, content_type="text/plain; charset=utf-8")
