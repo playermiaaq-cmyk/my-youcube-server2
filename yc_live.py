@@ -21,6 +21,7 @@ from uuid import uuid4
 from yc_logging import logger
 from yc_utils import create_data_folder_if_not_present, get_audio_name, get_video_name
 from yt_dlp import YoutubeDL
+from yt_dlp.utils import DownloadError
 
 FFMPEG_PATH = getenv("FFMPEG_PATH", "ffmpeg")
 SANJUUNI_PATH = getenv("SANJUUNI_PATH", "sanjuuni")
@@ -81,8 +82,16 @@ def resolve(url: str):
     if url.split("?")[0].endswith(".m3u8"):
         return url, {}
 
-    with YoutubeDL({"quiet": True, "format": "worst[height>=144]/worst/best"}) as yt_dl:
-        info = yt_dl.extract_info(url, download=False)
+    try:
+        with YoutubeDL({"quiet": True, "format": "worst[height>=144]/worst/best"}) as yt_dl:
+            info = yt_dl.extract_info(url, download=False)
+    except DownloadError as error:
+        # ComputerCraft cannot show Cyrillic, which is what Rutube answers with
+        if "вашей стране" in str(error):
+            raise LiveError(
+                "This channel is only available from Russia, not from this server."
+            ) from error
+        raise
     return info["url"], info.get("http_headers") or {}
 
 
